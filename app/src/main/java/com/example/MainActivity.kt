@@ -1,7 +1,6 @@
 package com.example
 
 import android.content.Intent
-import android.net.Uri
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -57,6 +56,7 @@ fun LuminaHDApp(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     var showQuickActions by remember { mutableStateOf(false) }
 
+    // 1) System Photo Picker launchers (with automatic SAF OpenDocument fallback)
     val imagePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -87,6 +87,102 @@ fun LuminaHDApp(
         }
     }
 
+    // 2) Storage Access Framework (OpenDocument) launchers — always works across all folders & emulators
+    val openAnyMediaDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.onUserMediaPicked(context, uri)
+            if (navController.currentDestination?.route != AppDestination.EDITOR.route) {
+                navController.navigate(AppDestination.EDITOR.route)
+            }
+        }
+    }
+
+    val openImageDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.onUserImagePicked(context, uri)
+            if (navController.currentDestination?.route != AppDestination.EDITOR.route) {
+                navController.navigate(AppDestination.EDITOR.route)
+            }
+        }
+    }
+
+    val openEditorVideoDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.onUserVideoPickedForEditor(context, uri)
+            if (navController.currentDestination?.route != AppDestination.EDITOR.route) {
+                navController.navigate(AppDestination.EDITOR.route)
+            }
+        }
+    }
+
+    val openCompressorVideoDocumentLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.onUserVideoPickedForCompressor(context, uri)
+        }
+    }
+
+    fun launchPhotoPickerWithFallback() {
+        val launched = runCatching {
+            if (ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(context)) {
+                imagePickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                )
+            } else {
+                openImageDocumentLauncher.launch(arrayOf("image/*"))
+            }
+        }.isSuccess
+        if (!launched) {
+            runCatching { openImageDocumentLauncher.launch(arrayOf("image/*")) }
+                .onFailure { viewModel.showMessage("Tidak dapat membuka pemilih foto") }
+        }
+    }
+
+    fun launchEditorVideoPickerWithFallback() {
+        val launched = runCatching {
+            if (ActivityResultContracts.PickVisualMedia.isPhotoPickerAvailable(context)) {
+                editorVideoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                )
+            } else {
+                openEditorVideoDocumentLauncher.launch(arrayOf("video/*"))
+            }
+        }.isSuccess
+        if (!launched) {
+            runCatching { openEditorVideoDocumentLauncher.launch(arrayOf("video/*")) }
+                .onFailure { viewModel.showMessage("Tidak dapat membuka pemilih video") }
+        }
+    }
+
+    fun launchCompressorVideoPickerWithFallback() {
+        runCatching {
+            openCompressorVideoDocumentLauncher.launch(arrayOf("video/*"))
+        }.onFailure {
+            runCatching {
+                compressorVideoPickerLauncher.launch(
+                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                )
+            }.onFailure {
+                viewModel.showMessage("Tidak dapat membuka pemilih video")
+            }
+        }
+    }
+
+    fun launchAnyMediaDocumentPicker() {
+        runCatching {
+            openAnyMediaDocumentLauncher.launch(arrayOf("image/*", "video/*"))
+        }.onFailure {
+            launchPhotoPickerWithFallback()
+        }
+    }
+
     NavHost(
         navController = navController,
         startDestination = AppDestination.STUDIO.route,
@@ -103,19 +199,20 @@ fun LuminaHDApp(
                         mode = EditorMode.FOTO_HD,
                         sampleId = "night_city",
                         forceResolution = TargetResolution.RES_8K,
-                        forceFps60 = false
+                        forceFps60 = false,
+                        context = context
                     )
                     navController.navigate(AppDestination.EDITOR.route)
                 },
                 onOpenFeatureMode = { mode, sampleId, res, fps60 ->
-                    viewModel.openFeatureFromStudio(mode, sampleId, res, fps60)
+                    viewModel.openFeatureFromStudio(mode, sampleId, res, fps60, context)
                     navController.navigate(AppDestination.EDITOR.route)
                 },
                 onOpenCompressor = {
                     navController.navigate(AppDestination.COMPRESSOR.route)
                 },
                 onOpenRecentProject = { project ->
-                    viewModel.openRecentProject(project)
+                    viewModel.openRecentProject(project, context)
                     if (project.isCompressed) {
                         navController.navigate(AppDestination.COMPRESSOR.route)
                     } else {
@@ -131,30 +228,27 @@ fun LuminaHDApp(
             EditorScreen(
                 uiState = uiState,
                 onNavigateBack = { navController.popBackStack() },
-                onPickImage = {
-                    imagePickerLauncher.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                    )
-                },
-                onPickVideo = {
-                    editorVideoPickerLauncher.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                    )
-                },
-                onSelectSample = viewModel::selectSample,
-                onSelectMode = viewModel::selectEditorMode,
+                onPickImage = { launchAnyMediaDocumentPicker() },
+                onPickVideo = { launchAnyMediaDocumentPicker() },
+                onSelectSample = { sample -> viewModel.selectSample(sample, context) },
+                onSelectMode = { mode -> viewModel.selectEditorMode(mode, context) },
                 onSplitChange = viewModel::updateSplitFraction,
                 onSelectResolution = viewModel::setTargetResolution,
                 onToggleFps60 = viewModel::setFps60Enabled,
-                onDetailChange = viewModel::setDetailLevel,
-                onSharpnessChange = viewModel::setSharpnessLevel,
-                onNoiseReductionChange = viewModel::setNoiseReductionLevel,
+                onDetailChange = { v -> viewModel.setDetailLevel(v, context) },
+                onSharpnessChange = { v -> viewModel.setSharpnessLevel(v, context) },
+                onNoiseReductionChange = { v -> viewModel.setNoiseReductionLevel(v, context) },
                 onSelectVideoSample = viewModel::selectVideoClipSample,
                 onSelectPreset = viewModel::selectCompressionPreset,
                 onManualTargetChange = viewModel::setManualTargetMb,
                 onSelectCodec = viewModel::selectVideoCodec,
                 onSelectCompressorResolution = viewModel::selectCompressorResolution,
                 onExportClick = viewModel::startEnhanceExport,
+                onEnsurePreview = {
+                    if (uiState.enhancedPreviewBitmap == null) {
+                        viewModel.refreshEnhancedPreview(context, immediate = true)
+                    }
+                },
                 onClearMessage = viewModel::clearMessage
             )
         }
@@ -163,11 +257,7 @@ fun LuminaHDApp(
             CompressorScreen(
                 uiState = uiState,
                 onNavigateBack = { navController.popBackStack() },
-                onPickVideo = {
-                    compressorVideoPickerLauncher.launch(
-                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                    )
-                },
+                onPickVideo = { launchCompressorVideoPickerWithFallback() },
                 onSelectVideoSample = viewModel::selectVideoClipSample,
                 onSelectPreset = viewModel::selectCompressionPreset,
                 onManualTargetChange = viewModel::setManualTargetMb,
@@ -182,16 +272,9 @@ fun LuminaHDApp(
     if (showQuickActions) {
         QuickActionBottomSheet(
             onDismiss = { showQuickActions = false },
-            onImportPhoto = {
-                imagePickerLauncher.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                )
-            },
-            onImportVideo = {
-                editorVideoPickerLauncher.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                )
-            },
+            onImportPhoto = { launchPhotoPickerWithFallback() },
+            onImportVideo = { launchEditorVideoPickerWithFallback() },
+            onImportFromFiles = { launchAnyMediaDocumentPicker() },
             onOpenCompressor = {
                 navController.navigate(AppDestination.COMPRESSOR.route)
             },
@@ -200,7 +283,8 @@ fun LuminaHDApp(
                     mode = EditorMode.FOTO_HD,
                     sampleId = "portrait",
                     forceResolution = TargetResolution.RES_8K,
-                    forceFps60 = false
+                    forceFps60 = false,
+                    context = context
                 )
                 navController.navigate(AppDestination.EDITOR.route)
             }

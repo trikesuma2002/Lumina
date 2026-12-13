@@ -56,6 +56,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -239,12 +240,22 @@ fun VideoSourceSelectorCard(
                         .clip(RoundedCornerShape(14.dp))
                         .background(SurfaceElevated)
                 ) {
-                    Image(
-                        painter = painterResource(id = uiState.activeVideoClip.previewRes),
-                        contentDescription = uiState.compressionSourceTitle,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    val videoThumb = if (uiState.pickedVideoUri != null) uiState.pickedVideoThumbnail else null
+                    if (videoThumb != null && !videoThumb.isRecycled) {
+                        Image(
+                            bitmap = videoThumb.asImageBitmap(),
+                            contentDescription = uiState.compressionSourceTitle,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    } else {
+                        Image(
+                            painter = painterResource(id = uiState.activeVideoClip.previewRes),
+                            contentDescription = uiState.compressionSourceTitle,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .align(Alignment.Center)

@@ -1,11 +1,13 @@
 package com.example.viewmodel
 
 import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.R
 import com.example.model.CompressionPreset
 import com.example.model.CompressorResolution
 import com.example.model.EditorMode
@@ -18,6 +20,7 @@ import com.example.model.TargetResolution
 import com.example.model.VideoClipSample
 import com.example.model.VideoCodec
 import com.example.util.MediaSaver
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,19 +28,23 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 data class LuminaUiState(
     val recentProjects: List<RecentProject> = SampleCatalog.initialRecentProjects,
     val activeSample: MediaSample = SampleCatalog.mediaSamples.first(),
     val pickedImageUri: Uri? = null,
+    val pickedVideoThumbnail: Bitmap? = null,
+    val enhancedPreviewBitmap: Bitmap? = null,
+    val isRefreshingPreview: Boolean = false,
     val pickedMediaTitle: String? = null,
     val pickedMediaMeta: String? = null,
     val editorMode: EditorMode = EditorMode.FOTO_HD,
     val targetResolution: TargetResolution = TargetResolution.RES_8K,
     val fps60Enabled: Boolean = true,
-    val detailLevel: Float = 0.84f,
-    val sharpnessLevel: Float = 0.78f,
+    val detailLevel: Float = 0.86f,
+    val sharpnessLevel: Float = 0.82f,
     val noiseReductionLevel: Float = 0.65f,
     val splitFraction: Float = 0.52f,
 
@@ -117,19 +124,38 @@ class LuminaViewModel : ViewModel() {
     val uiState: StateFlow<LuminaUiState> = _uiState.asStateFlow()
 
     private var renderJob: Job? = null
+    private var previewJob: Job? = null
 
-    fun selectEditorMode(mode: EditorMode) {
+    fun refreshEnhancedPreview(context: Context, immediate: Boolean = false) {
+        val appContext = context.applicationContext
+        previewJob?.cancel()
+        previewJob = viewModelScope.launch {
+            if (!immediate) delay(90)
+            _uiState.update { it.copy(isRefreshingPreview = true) }
+            val snapshot = _uiState.value
+            val rendered = MediaSaver.generateEnhancedPreviewBitmap(appContext, snapshot)
+            _uiState.update { state ->
+                state.copy(
+                    enhancedPreviewBitmap = rendered ?: state.enhancedPreviewBitmap,
+                    isRefreshingPreview = false
+                )
+            }
+        }
+    }
+
+    fun selectEditorMode(mode: EditorMode, context: Context? = null) {
         _uiState.update { state ->
+            val hasCustomMedia = state.pickedImageUri != null || state.pickedVideoThumbnail != null
             val updatedSample = when (mode) {
                 EditorMode.WAJAH_AI -> SampleCatalog.mediaSamples.first { it.id == "portrait" }
                 EditorMode.WARNA_AI -> SampleCatalog.mediaSamples.first { it.id == "night_city" }
-                EditorMode.FOTO_HD -> if (state.pickedImageUri == null) SampleCatalog.mediaSamples.first { it.id == "vintage" } else state.activeSample
-                EditorMode.VIDEO_4K -> if (state.pickedImageUri == null) SampleCatalog.mediaSamples.first { it.id == "night_city" } else state.activeSample
+                EditorMode.FOTO_HD -> if (!hasCustomMedia) SampleCatalog.mediaSamples.first { it.id == "vintage" } else state.activeSample
+                EditorMode.VIDEO_4K -> if (!hasCustomMedia) SampleCatalog.mediaSamples.first { it.id == "night_city" } else state.activeSample
                 EditorMode.KOMPRES_VIDEO -> state.activeSample
             }
             state.copy(
                 editorMode = mode,
-                activeSample = if (state.pickedImageUri == null) updatedSample else state.activeSample,
+                activeSample = if (!hasCustomMedia) updatedSample else state.activeSample,
                 targetResolution = mode.defaultResolution,
                 detailLevel = mode.defaultDetail,
                 sharpnessLevel = mode.defaultSharpness,
@@ -137,13 +163,15 @@ class LuminaViewModel : ViewModel() {
                 fps60Enabled = if (mode == EditorMode.VIDEO_4K) true else state.fps60Enabled
             )
         }
+        context?.let { refreshEnhancedPreview(it, immediate = true) }
     }
 
     fun openFeatureFromStudio(
         mode: EditorMode,
         sampleId: String? = null,
         forceResolution: TargetResolution? = null,
-        forceFps60: Boolean? = null
+        forceFps60: Boolean? = null,
+        context: Context? = null
     ) {
         val sample = SampleCatalog.mediaSamples.find { it.id == sampleId }
             ?: when (mode) {
@@ -154,6 +182,8 @@ class LuminaViewModel : ViewModel() {
         _uiState.update { state ->
             state.copy(
                 pickedImageUri = null,
+                pickedVideoThumbnail = null,
+                enhancedPreviewBitmap = null,
                 pickedMediaTitle = null,
                 pickedMediaMeta = null,
                 activeSample = sample,
@@ -166,14 +196,17 @@ class LuminaViewModel : ViewModel() {
                 splitFraction = 0.52f
             )
         }
+        context?.let { refreshEnhancedPreview(it, immediate = true) }
     }
 
-    fun openRecentProject(project: RecentProject) {
+    fun openRecentProject(project: RecentProject, context: Context? = null) {
         val sample = SampleCatalog.mediaSamples.find { it.id == project.sampleId }
             ?: SampleCatalog.mediaSamples.first()
         _uiState.update { state ->
             state.copy(
                 pickedImageUri = project.userUri,
+                pickedVideoThumbnail = null,
+                enhancedPreviewBitmap = null,
                 pickedMediaTitle = if (project.userUri != null) project.title else null,
                 pickedMediaMeta = if (project.userUri != null) project.specSummary else null,
                 activeSample = sample,
@@ -182,41 +215,64 @@ class LuminaViewModel : ViewModel() {
                 splitFraction = 0.50f
             )
         }
+        context?.let { refreshEnhancedPreview(it, immediate = true) }
     }
 
-    fun selectSample(sample: MediaSample) {
+    fun selectSample(sample: MediaSample, context: Context? = null) {
         _uiState.update { state ->
             state.copy(
                 pickedImageUri = null,
+                pickedVideoThumbnail = null,
+                enhancedPreviewBitmap = null,
                 pickedMediaTitle = null,
                 pickedMediaMeta = null,
                 activeSample = sample
             )
         }
+        context?.let { refreshEnhancedPreview(it, immediate = true) }
+    }
+
+    fun onUserMediaPicked(context: Context, uri: Uri) {
+        val mimeType = context.contentResolver.getType(uri).orEmpty()
+        if (mimeType.startsWith("video/")) {
+            onUserVideoPickedForEditor(context, uri)
+        } else {
+            onUserImagePicked(context, uri)
+        }
     }
 
     fun onUserImagePicked(context: Context, uri: Uri) {
+        takeReadPermission(context, uri)
         val (name, sizeBytes) = resolveFileMeta(context, uri, defaultName = "Foto_Impor_Galeri.jpg")
         val sizeMb = String.format("%.1f MB", (sizeBytes / (1024f * 1024f)).coerceAtLeast(0.4f))
         _uiState.update { state ->
             state.copy(
                 pickedImageUri = uri,
+                pickedVideoThumbnail = null,
+                enhancedPreviewBitmap = null,
                 pickedMediaTitle = name,
                 pickedMediaMeta = "Impor Galeri • $sizeMb",
                 editorMode = EditorMode.FOTO_HD,
                 targetResolution = TargetResolution.RES_8K,
-                splitFraction = 0.50f
+                splitFraction = 0.50f,
+                snackbarMessage = "Foto \"$name\" berhasil diimpor"
             )
         }
+        refreshEnhancedPreview(context, immediate = true)
     }
 
     fun onUserVideoPickedForEditor(context: Context, uri: Uri) {
-        val (name, sizeBytes) = resolveFileMeta(context, uri, defaultName = "Video_Impor_4K.mp4")
+        takeReadPermission(context, uri)
+        val appContext = context.applicationContext
+        val (name, sizeBytes) = resolveFileMeta(appContext, uri, defaultName = "Video_Impor_4K.mp4")
         val sizeMb = (sizeBytes / (1024f * 1024f)).coerceAtLeast(18f)
         val formattedMb = String.format("%.0f MB", sizeMb)
         _uiState.update { state ->
             state.copy(
+                pickedImageUri = null,
                 pickedVideoUri = uri,
+                pickedVideoThumbnail = null,
+                enhancedPreviewBitmap = null,
                 compressionSourceTitle = name,
                 compressionSourceSizeMb = sizeMb,
                 compressionDurationSec = (sizeMb / 4.2f).roundToInt().coerceIn(15, 360),
@@ -224,22 +280,49 @@ class LuminaViewModel : ViewModel() {
                 pickedMediaTitle = name,
                 pickedMediaMeta = "Video Galeri • $formattedMb",
                 editorMode = EditorMode.VIDEO_4K,
-                fps60Enabled = true
+                fps60Enabled = true,
+                snackbarMessage = "Video \"$name\" berhasil diimpor"
             )
+        }
+
+        viewModelScope.launch {
+            val frame = MediaSaver.extractVideoThumbnail(appContext, uri)
+            val realDuration = extractVideoDurationSec(appContext, uri)
+            _uiState.update { state ->
+                state.copy(
+                    pickedVideoThumbnail = frame,
+                    compressionDurationSec = realDuration ?: state.compressionDurationSec
+                )
+            }
+            refreshEnhancedPreview(appContext, immediate = true)
         }
     }
 
     fun onUserVideoPickedForCompressor(context: Context, uri: Uri) {
-        val (name, sizeBytes) = resolveFileMeta(context, uri, defaultName = "Video_Galeri.mp4")
-        val sizeMb = (sizeBytes / (1024f * 1024f)).coerceAtLeast(24f)
+        takeReadPermission(context, uri)
+        val appContext = context.applicationContext
+        val (name, sizeBytes) = resolveFileMeta(appContext, uri, defaultName = "Video_Galeri.mp4")
+        val sizeMb = (sizeBytes / (1024f * 1024f)).coerceAtLeast(12f)
         _uiState.update { state ->
             state.copy(
                 pickedVideoUri = uri,
                 compressionSourceTitle = name,
                 compressionSourceSizeMb = sizeMb,
-                compressionDurationSec = (sizeMb / 4.5f).roundToInt().coerceIn(15, 420),
-                manualTargetMb = (sizeMb * 0.45f).roundToInt().toFloat()
+                compressionDurationSec = (sizeMb / 4.5f).roundToInt().coerceIn(10, 420),
+                manualTargetMb = (sizeMb * 0.45f).roundToInt().toFloat(),
+                snackbarMessage = "Video \"$name\" siap dikompres"
             )
+        }
+
+        viewModelScope.launch {
+            val frame = MediaSaver.extractVideoThumbnail(appContext, uri)
+            val realDuration = extractVideoDurationSec(appContext, uri)
+            _uiState.update { state ->
+                state.copy(
+                    pickedVideoThumbnail = frame ?: state.pickedVideoThumbnail,
+                    compressionDurationSec = realDuration ?: state.compressionDurationSec
+                )
+            }
         }
     }
 
@@ -248,6 +331,7 @@ class LuminaViewModel : ViewModel() {
             state.copy(
                 activeVideoClip = clip,
                 pickedVideoUri = null,
+                pickedVideoThumbnail = null,
                 compressionSourceTitle = clip.title,
                 compressionSourceSizeMb = clip.sizeMb,
                 compressionDurationSec = clip.durationSec,
@@ -268,16 +352,19 @@ class LuminaViewModel : ViewModel() {
         _uiState.update { it.copy(fps60Enabled = enabled) }
     }
 
-    fun setDetailLevel(value: Float) {
+    fun setDetailLevel(value: Float, context: Context? = null) {
         _uiState.update { it.copy(detailLevel = value.coerceIn(0f, 1f)) }
+        context?.let { refreshEnhancedPreview(it) }
     }
 
-    fun setSharpnessLevel(value: Float) {
+    fun setSharpnessLevel(value: Float, context: Context? = null) {
         _uiState.update { it.copy(sharpnessLevel = value.coerceIn(0f, 1f)) }
+        context?.let { refreshEnhancedPreview(it) }
     }
 
-    fun setNoiseReductionLevel(value: Float) {
+    fun setNoiseReductionLevel(value: Float, context: Context? = null) {
         _uiState.update { it.copy(noiseReductionLevel = value.coerceIn(0f, 1f)) }
+        context?.let { refreshEnhancedPreview(it) }
     }
 
     fun selectCompressionPreset(preset: CompressionPreset) {
@@ -322,12 +409,12 @@ class LuminaViewModel : ViewModel() {
         renderJob?.cancel()
         renderJob = viewModelScope.launch {
             val stages = listOf(
-                0.18f to "Menganalisis tekstur, cahaya & tingkat noise...",
-                0.46f to "Rekonstruksi neural super-resolusi ${current.targetResolution.label}...",
+                0.18f to "Menganalisis tekstur mikro, cahaya & noise...",
+                0.46f to "Rekonstruksi super-resolusi ${current.targetResolution.label} & pertajaman tepi...",
                 0.78f to if (current.editorMode == EditorMode.VIDEO_4K && current.fps60Enabled) {
-                    "Interpolasi gerak AI 60 FPS & penajaman tepi..."
+                    "Interpolasi gerak AI 60 FPS & penguatan detail..."
                 } else {
-                    "Kalibrasi HDR dinamis & pengurangan noise ${(current.noiseReductionLevel * 100).roundToInt()}%..."
+                    "Penguatan detail ${(current.detailLevel * 100).roundToInt()}% & filter noise ${(current.noiseReductionLevel * 100).roundToInt()}%..."
                 },
                 0.96f to "Finalisasi berkas Ultra HD tanpa watermark..."
             )
@@ -349,7 +436,7 @@ class LuminaViewModel : ViewModel() {
                 val steps = 10
                 val startProgress = _uiState.value.renderState.progress
                 for (step in 1..steps) {
-                    delay(50)
+                    delay(45)
                     val p = startProgress + (targetProgress - startProgress) * (step / steps.toFloat())
                     val eta = ((1f - p) * 3f).roundToInt().coerceAtLeast(1)
                     _uiState.update {
@@ -524,6 +611,30 @@ class LuminaViewModel : ViewModel() {
     fun clearMessage() {
         _uiState.update { it.copy(snackbarMessage = null) }
     }
+
+    private fun takeReadPermission(context: Context, uri: Uri) {
+        runCatching {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        }
+    }
+
+    private suspend fun extractVideoDurationSec(context: Context, uri: Uri): Int? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(context, uri)
+                    val ms = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                        ?.toLongOrNull()
+                    ms?.let { (it / 1000L).toInt().coerceIn(5, 3600) }
+                } finally {
+                    runCatching { retriever.release() }
+                }
+            }.getOrNull()
+        }
 
     private fun resolveFileMeta(context: Context, uri: Uri, defaultName: String): Pair<String, Long> {
         var name = defaultName

@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
 import androidx.compose.foundation.BorderStroke
@@ -68,6 +69,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.PointerIcon
 import androidx.compose.ui.input.pointer.pointerHoverIcon
 import androidx.compose.ui.input.pointer.pointerInput
@@ -125,9 +127,13 @@ fun EditorScreen(
     onSelectCodec: (VideoCodec) -> Unit,
     onSelectCompressorResolution: (CompressorResolution) -> Unit,
     onExportClick: () -> Unit,
+    onEnsurePreview: () -> Unit,
     onClearMessage: () -> Unit
 ) {
     val snackbarHostState = remember { SnackbarHostState() }
+    LaunchedEffect(Unit) {
+        onEnsurePreview()
+    }
     LaunchedEffect(uiState.snackbarMessage) {
         uiState.snackbarMessage?.let {
             snackbarHostState.showSnackbar(it)
@@ -463,6 +469,7 @@ fun BeforeAfterComparisonViewport(
             // BEFORE Layer (Full container, degraded source simulation)
             Box(modifier = Modifier.fillMaxSize()) {
                 ComparisonMediaImage(
+                    pickedBitmap = uiState.pickedVideoThumbnail,
                     pickedUri = uiState.pickedImageUri,
                     fallbackRes = uiState.activeSample.drawableRes,
                     contentDescription = "Pratinjau Sebelum Ditingkatkan",
@@ -492,19 +499,30 @@ fun BeforeAfterComparisonViewport(
                 }
             }
 
-            // AFTER Layer (Clipped from splitX to right edge, crisp AI enhanced)
+            // AFTER Layer (Clipped from splitX to right edge, real unsharp-mask sharpened preview)
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .clip(rightRevealShape)
             ) {
-                ComparisonMediaImage(
-                    pickedUri = uiState.pickedImageUri,
-                    fallbackRes = uiState.activeSample.drawableRes,
-                    contentDescription = "Pratinjau Sesudah AI",
-                    colorFilter = ColorFilter.colorMatrix(afterMatrix),
-                    modifier = Modifier.fillMaxSize()
-                )
+                val sharpenedBitmap = uiState.enhancedPreviewBitmap
+                if (sharpenedBitmap != null && !sharpenedBitmap.isRecycled) {
+                    Image(
+                        bitmap = sharpenedBitmap.asImageBitmap(),
+                        contentDescription = "Pratinjau Sesudah AI Tajam",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    ComparisonMediaImage(
+                        pickedBitmap = uiState.pickedVideoThumbnail,
+                        pickedUri = uiState.pickedImageUri,
+                        fallbackRes = uiState.activeSample.drawableRes,
+                        contentDescription = "Pratinjau Sesudah AI",
+                        colorFilter = ColorFilter.colorMatrix(afterMatrix),
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
 
             // Top floating labels: SEBELUM | SESUDAH
@@ -635,28 +653,41 @@ fun BeforeAfterComparisonViewport(
 
 @Composable
 private fun ComparisonMediaImage(
+    pickedBitmap: Bitmap?,
     pickedUri: Uri?,
     fallbackRes: Int,
     contentDescription: String,
     colorFilter: ColorFilter,
     modifier: Modifier = Modifier
 ) {
-    if (pickedUri != null) {
-        AsyncImage(
-            model = pickedUri,
-            contentDescription = contentDescription,
-            contentScale = ContentScale.Crop,
-            colorFilter = colorFilter,
-            modifier = modifier
-        )
-    } else {
-        Image(
-            painter = painterResource(id = fallbackRes),
-            contentDescription = contentDescription,
-            contentScale = ContentScale.Crop,
-            colorFilter = colorFilter,
-            modifier = modifier
-        )
+    when {
+        pickedBitmap != null && !pickedBitmap.isRecycled -> {
+            Image(
+                bitmap = pickedBitmap.asImageBitmap(),
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                colorFilter = colorFilter,
+                modifier = modifier
+            )
+        }
+        pickedUri != null -> {
+            AsyncImage(
+                model = pickedUri,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                colorFilter = colorFilter,
+                modifier = modifier
+            )
+        }
+        else -> {
+            Image(
+                painter = painterResource(id = fallbackRes),
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                colorFilter = colorFilter,
+                modifier = modifier
+            )
+        }
     }
 }
 

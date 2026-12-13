@@ -4,16 +4,12 @@ import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.Canvas
-import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
 import android.graphics.ImageDecoder
-import android.graphics.Paint
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
-import com.example.model.EditorMode
 import com.example.model.TargetResolution
 import com.example.viewmodel.LuminaUiState
 import kotlinx.coroutines.Dispatchers
@@ -31,6 +27,61 @@ data class SavedMediaOutcome(
 )
 
 object MediaSaver {
+
+    suspend fun extractVideoThumbnail(
+        context: Context,
+        videoUri: Uri
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        runCatching {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(context, videoUri)
+                val frame = retriever.getFrameAtTime(
+                    500_000L,
+                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                ) ?: retriever.frameAtTime
+                frame?.let { bmp ->
+                    val maxEdge = max(bmp.width, bmp.height).coerceAtLeast(1)
+                    if (maxEdge > 1280) {
+                        val scale = 1280f / maxEdge
+                        val scaled = Bitmap.createScaledBitmap(
+                            bmp,
+                            (bmp.width * scale).roundToInt().coerceAtLeast(1),
+                            (bmp.height * scale).roundToInt().coerceAtLeast(1),
+                            true
+                        )
+                        if (scaled !== bmp) bmp.recycle()
+                        scaled
+                    } else {
+                        bmp
+                    }
+                }
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }.getOrNull()
+    }
+
+    suspend fun generateEnhancedPreviewBitmap(
+        context: Context,
+        state: LuminaUiState
+    ): Bitmap? = withContext(Dispatchers.Default) {
+        runCatching {
+            val source = decodePreviewSourceBitmap(context, state) ?: return@runCatching null
+            val enhanced = ImageEnhancer.enhanceBitmap(
+                source = source,
+                mode = state.editorMode,
+                detailLevel = state.detailLevel,
+                sharpnessLevel = state.sharpnessLevel,
+                noiseReductionLevel = state.noiseReductionLevel,
+                maxTargetSide = 960
+            )
+            if (enhanced !== source) {
+                source.recycle()
+            }
+            enhanced
+        }.getOrNull()
+    }
 
     suspend fun saveExportedMediaToGallery(
         context: Context,
@@ -51,8 +102,22 @@ object MediaSaver {
                 )
             }
 
-            val sourceBitmap = decodeSourceBitmap(context, state, isCompression)
-            val enhancedBitmap = renderEnhancedBitmap(sourceBitmap, state, isCompression)
+            val sourceBitmap = decodeExportSourceBitmap(context, state, isCompression)
+            val maxTargetSide = when {
+                isCompression -> 1920
+                state.targetResolution == TargetResolution.RES_2K -> 2200
+                state.targetResolution == TargetResolution.RES_4K -> 2800
+                else -> 3400
+            }
+
+            val enhancedBitmap = ImageEnhancer.enhanceBitmap(
+                source = sourceBitmap,
+                mode = state.editorMode,
+                detailLevel = state.detailLevel,
+                sharpnessLevel = state.sharpnessLevel,
+                noiseReductionLevel = state.noiseReductionLevel,
+                maxTargetSide = maxTargetSide
+            )
             if (enhancedBitmap !== sourceBitmap) {
                 sourceBitmap.recycle()
             }
@@ -73,31 +138,54 @@ object MediaSaver {
         }
     }
 
-    private fun decodeSourceBitmap(
+    private fun decodePreviewSourceBitmap(
+        context: Context,
+        state: LuminaUiState
+    ): Bitmap? {
+        state.pickedVideoThumbnail?.let { thumb ->
+            if (!thumb.isRecycled) {
+                return thumb.copy(Bitmap.Config.ARGB_8888, false)
+            }
+        }
+        val uri = state.pickedImageUri
+        if (uri != null) {
+            return decodeUriBitmap(context, uri, maxEdge = 900)
+        }
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = 1
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val decoded = BitmapFactory.decodeResource(context.resources, state.activeSample.drawableRes, opts)
+            ?: return null
+        val maxEdge = max(decoded.width, decoded.height).coerceAtLeast(1)
+        return if (maxEdge > 900) {
+            val scale = 900f / maxEdge
+            val scaled = Bitmap.createScaledBitmap(
+                decoded,
+                (decoded.width * scale).roundToInt().coerceAtLeast(1),
+                (decoded.height * scale).roundToInt().coerceAtLeast(1),
+                true
+            )
+            if (scaled !== decoded) decoded.recycle()
+            scaled
+        } else {
+            decoded
+        }
+    }
+
+    private fun decodeExportSourceBitmap(
         context: Context,
         state: LuminaUiState,
         isCompression: Boolean
     ): Bitmap {
-        val uri = if (!isCompression) state.pickedImageUri else null
-        if (uri != null) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                val source = ImageDecoder.createSource(context.contentResolver, uri)
-                return ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
-                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
-                    val maxEdge = max(info.size.width, info.size.height)
-                    if (maxEdge > 2400) {
-                        val scale = 2400f / maxEdge.toFloat()
-                        decoder.setTargetSize(
-                            (info.size.width * scale).roundToInt().coerceAtLeast(1),
-                            (info.size.height * scale).roundToInt().coerceAtLeast(1)
-                        )
-                    }
+        if (!isCompression) {
+            state.pickedVideoThumbnail?.let { thumb ->
+                if (!thumb.isRecycled) {
+                    return thumb.copy(Bitmap.Config.ARGB_8888, false)
                 }
-            } else {
-                val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
-                    BitmapFactory.decodeStream(stream)
-                }
-                if (decoded != null) return decoded
+            }
+            state.pickedImageUri?.let { uri ->
+                decodeUriBitmap(context, uri, maxEdge = 2200)?.let { return it }
             }
         }
 
@@ -110,54 +198,41 @@ object MediaSaver {
             ?: throw IOException("Gagal membaca sumber gambar")
     }
 
-    private fun renderEnhancedBitmap(
-        source: Bitmap,
-        state: LuminaUiState,
-        isCompression: Boolean
-    ): Bitmap {
-        val maxTargetSide = when {
-            isCompression -> 1920
-            state.targetResolution == TargetResolution.RES_2K -> 2560
-            state.targetResolution == TargetResolution.RES_4K -> 3200
-            else -> 3840
-        }
-
-        val srcMax = max(source.width, source.height).coerceAtLeast(1)
-        val scale = (maxTargetSide.toFloat() / srcMax.toFloat()).coerceIn(1f, 2.5f)
-        val targetW = (source.width * scale).roundToInt().coerceAtLeast(source.width)
-        val targetH = (source.height * scale).roundToInt().coerceAtLeast(source.height)
-
-        val output = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
-        val canvas = Canvas(output)
-
-        val contrast = 1.04f + (state.sharpnessLevel * 0.18f) + (state.detailLevel * 0.08f)
-        val translate = (-0.5f * (contrast - 1f)) * 255f + (state.noiseReductionLevel * 6f)
-        val saturation = when (state.editorMode) {
-            EditorMode.WARNA_AI -> 1.18f + state.detailLevel * 0.24f
-            EditorMode.WAJAH_AI -> 1.08f + state.detailLevel * 0.10f
-            else -> 1.06f + state.detailLevel * 0.14f
-        }
-
-        val matrix = ColorMatrix().apply {
-            setSaturation(saturation)
-            postConcat(
-                ColorMatrix(
-                    floatArrayOf(
-                        contrast, 0f, 0f, 0f, translate,
-                        0f, contrast, 0f, 0f, translate,
-                        0f, 0f, contrast, 0f, translate,
-                        0f, 0f, 0f, 1f, 0f
+    private fun decodeUriBitmap(context: Context, uri: Uri, maxEdge: Int): Bitmap? {
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                val source = ImageDecoder.createSource(context.contentResolver, uri)
+                ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val edge = max(info.size.width, info.size.height)
+                    if (edge > maxEdge) {
+                        val scale = maxEdge.toFloat() / edge.toFloat()
+                        decoder.setTargetSize(
+                            (info.size.width * scale).roundToInt().coerceAtLeast(1),
+                            (info.size.height * scale).roundToInt().coerceAtLeast(1)
+                        )
+                    }
+                }
+            } else {
+                val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream)
+                } ?: return@runCatching null
+                val edge = max(decoded.width, decoded.height).coerceAtLeast(1)
+                if (edge > maxEdge) {
+                    val scale = maxEdge.toFloat() / edge.toFloat()
+                    val scaled = Bitmap.createScaledBitmap(
+                        decoded,
+                        (decoded.width * scale).roundToInt().coerceAtLeast(1),
+                        (decoded.height * scale).roundToInt().coerceAtLeast(1),
+                        true
                     )
-                )
-            )
-        }
-
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG).apply {
-            colorFilter = ColorMatrixColorFilter(matrix)
-        }
-        val dstRect = android.graphics.Rect(0, 0, targetW, targetH)
-        canvas.drawBitmap(source, null, dstRect, paint)
-        return output
+                    if (scaled !== decoded) decoded.recycle()
+                    scaled
+                } else {
+                    decoded
+                }
+            }
+        }.getOrNull()
     }
 
     private fun saveBitmapToMediaStore(

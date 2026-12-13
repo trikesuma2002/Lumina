@@ -196,6 +196,7 @@ fun QuickActionBottomSheet(
     onDismiss: () -> Unit,
     onImportPhoto: () -> Unit,
     onImportVideo: () -> Unit,
+    onImportFromFiles: () -> Unit,
     onOpenCompressor: () -> Unit,
     onTrySample8K: () -> Unit
 ) {
@@ -249,7 +250,7 @@ fun QuickActionBottomSheet(
                 iconTint = ElectricBlue,
                 iconContainer = ElectricBlueContainer,
                 title = "Impor Foto dari Galeri",
-                subtitle = "Tingkatkan kejernihan hingga 8K Ultra HD & Wajah AI",
+                subtitle = "Tingkatkan kejernihan & detail tajam hingga 8K",
                 testTag = "quick_import_photo",
                 onClick = {
                     onDismiss()
@@ -266,6 +267,18 @@ fun QuickActionBottomSheet(
                 onClick = {
                     onDismiss()
                     onImportVideo()
+                }
+            )
+            QuickActionRowItem(
+                icon = Icons.Rounded.PhotoLibrary,
+                iconTint = FreeEmerald,
+                iconContainer = FreeEmeraldContainer,
+                title = "Pilih dari File / Unduhan",
+                subtitle = "Buka foto atau video langsung dari folder perangkat",
+                testTag = "quick_import_files",
+                onClick = {
+                    onDismiss()
+                    onImportFromFiles()
                 }
             )
             QuickActionRowItem(
