@@ -215,13 +215,20 @@ fun LuminaHDApp(
     ExportResultSheet(
         result = uiState.exportResult,
         onDismiss = viewModel::dismissExportResult,
-        onSaveToGallery = viewModel::saveExportToGallery,
+        onSaveToGallery = { viewModel.saveExportToGallery(context) },
         onShare = {
             val result = uiState.exportResult
             if (result != null) {
                 val shareText = "Baru saja memproses ${result.title} dengan LuminaHD (100% Gratis): ${result.afterSummary} • ${result.highlightMetric}"
                 val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
+                    val savedUri = result.savedUri
+                    if (savedUri != null) {
+                        type = if (result.isCompression) "video/*" else "image/jpeg"
+                        putExtra(Intent.EXTRA_STREAM, savedUri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    } else {
+                        type = "text/plain"
+                    }
                     putExtra(Intent.EXTRA_TEXT, shareText)
                 }
                 val shareIntent = Intent.createChooser(sendIntent, "Bagikan hasil LuminaHD")

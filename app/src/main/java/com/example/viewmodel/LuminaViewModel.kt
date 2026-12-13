@@ -17,6 +17,7 @@ import com.example.model.SampleCatalog
 import com.example.model.TargetResolution
 import com.example.model.VideoClipSample
 import com.example.model.VideoCodec
+import com.example.util.MediaSaver
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -455,32 +456,60 @@ class LuminaViewModel : ViewModel() {
         }
     }
 
-    fun saveExportToGallery() {
+    fun saveExportToGallery(context: Context) {
         val result = _uiState.value.exportResult ?: return
+        if (result.isSavingToGallery || result.savedToGallery) return
         val current = _uiState.value
-        val newProject = RecentProject(
-            id = "proj_${System.currentTimeMillis()}",
-            title = result.title,
-            specSummary = if (result.isCompression) {
-                "${result.beforeSummary.substringBefore(" (")} → ${result.afterSummary.substringBefore(" (")} • ${result.highlightMetric}"
-            } else {
-                "${current.targetResolution.label} Ultra HD • ${current.editorMode.label}"
-            },
-            timestampLabel = "Baru saja",
-            mode = if (result.isCompression) EditorMode.KOMPRES_VIDEO else current.editorMode,
-            sampleId = current.activeSample.id,
-            thumbnailRes = if (result.isCompression) current.activeVideoClip.previewRes else current.activeSample.drawableRes,
-            userUri = if (result.isCompression) null else current.pickedImageUri,
-            isCompressed = result.isCompression,
-            badgeTag = if (result.isCompression) "-${current.savedPercent}% MB" else current.targetResolution.label
-        )
 
-        _uiState.update { state ->
-            state.copy(
-                exportResult = result.copy(savedToGallery = true),
-                recentProjects = listOf(newProject) + state.recentProjects.take(6),
-                snackbarMessage = "Tersimpan ke Galeri & Riwayat Proyek (100% Gratis)"
+        _uiState.update {
+            it.copy(exportResult = result.copy(isSavingToGallery = true))
+        }
+
+        viewModelScope.launch {
+            val saveOutcome = MediaSaver.saveExportedMediaToGallery(
+                context = context.applicationContext,
+                state = current,
+                isCompression = result.isCompression
             )
+
+            saveOutcome.onSuccess { outcome ->
+                val newProject = RecentProject(
+                    id = "proj_${System.currentTimeMillis()}",
+                    title = result.title,
+                    specSummary = if (result.isCompression) {
+                        "${result.beforeSummary.substringBefore(" (")} → ${result.afterSummary.substringBefore(" (")} • ${result.highlightMetric}"
+                    } else {
+                        "${current.targetResolution.label} Ultra HD • ${current.editorMode.label}"
+                    },
+                    timestampLabel = "Baru saja",
+                    mode = if (result.isCompression) EditorMode.KOMPRES_VIDEO else current.editorMode,
+                    sampleId = current.activeSample.id,
+                    thumbnailRes = if (result.isCompression) current.activeVideoClip.previewRes else current.activeSample.drawableRes,
+                    userUri = if (result.isCompression) null else outcome.uri,
+                    isCompressed = result.isCompression,
+                    badgeTag = if (result.isCompression) "-${current.savedPercent}% MB" else current.targetResolution.label
+                )
+
+                _uiState.update { state ->
+                    state.copy(
+                        exportResult = state.exportResult?.copy(
+                            savedToGallery = true,
+                            isSavingToGallery = false,
+                            savedUri = outcome.uri,
+                            savedFolderLabel = outcome.folderLabel
+                        ),
+                        recentProjects = listOf(newProject) + state.recentProjects.take(6),
+                        snackbarMessage = "Berhasil disimpan ke Galeri (${outcome.folderLabel})"
+                    )
+                }
+            }.onFailure { error ->
+                _uiState.update { state ->
+                    state.copy(
+                        exportResult = state.exportResult?.copy(isSavingToGallery = false),
+                        snackbarMessage = "Gagal menyimpan ke Galeri: ${error.localizedMessage ?: "Izin/penyimpanan tidak tersedia"}"
+                    )
+                }
+            }
         }
     }
 

@@ -609,10 +609,36 @@ fun ExportResultSheet(
                 }
             }
 
+            if (result.savedToGallery && result.savedFolderLabel != null) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = FreeEmeraldContainer,
+                    border = BorderStroke(1.dp, FreeEmerald.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Tersimpan di Galeri perangkat: ${result.savedFolderLabel}",
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            color = FreeEmerald,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            }
+
             LuminaGradientButton(
-                text = if (result.savedToGallery) "Sudah Tersimpan di Galeri" else "Simpan ke Galeri",
+                text = when {
+                    result.isSavingToGallery -> "Menyimpan ke Galeri..."
+                    result.savedToGallery -> "Sudah Tersimpan di Galeri"
+                    else -> "Simpan ke Galeri"
+                },
                 icon = Icons.Rounded.DownloadDone,
-                onClick = onSaveToGallery,
+                onClick = {
+                    if (!result.isSavingToGallery && !result.savedToGallery) {
+                        onSaveToGallery()
+                    }
+                },
                 modifier = Modifier.fillMaxWidth(),
                 testTag = "save_to_gallery_button"
             )

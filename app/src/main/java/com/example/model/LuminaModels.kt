@@ -158,7 +158,10 @@ data class ExportResult(
     val afterSummary: String,
     val highlightMetric: String,
     val formatDetail: String,
-    val savedToGallery: Boolean = false
+    val savedToGallery: Boolean = false,
+    val isSavingToGallery: Boolean = false,
+    val savedUri: Uri? = null,
+    val savedFolderLabel: String? = null
 )
 
 object SampleCatalog {
